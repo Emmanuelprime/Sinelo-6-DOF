@@ -1,5 +1,5 @@
 """
-Serial connection handling for robot arm
+Sinelo Serial Connection Manager
 """
 
 import serial
@@ -9,26 +9,26 @@ from typing import Optional, Callable
 from queue import Queue, Empty
 
 from .exceptions import ConnectionError, TimeoutError
-from .utils import Logger
+from .state import SineloState
+from .parser import SineloParser
 
 
-class RobotArmConnection:
+class SineloConnection:
     """
-    Manages serial communication with the robot arm.
+    Manages serial communication with Sinelo ESP32 firmware.
     
     Features:
-    - Automatic reconnection
-    - Command queuing
-    - Response parsing
-    - Event callbacks
+    - Persistent connection with auto-reconnect
     - Thread-safe operations
+    - Response queuing
+    - Event callbacks
     """
     
     def __init__(
         self,
         port: str,
         baudrate: int = 115200,
-        timeout: float = 2.0,  # Increased default timeout
+        timeout: float = 2.0,
         auto_connect: bool = True,
         callback: Optional[Callable] = None
     ):
@@ -36,11 +36,11 @@ class RobotArmConnection:
         Initialize connection.
         
         Args:
-            port: Serial port (e.g., 'COM3', '/dev/ttyUSB0')
+            port: Serial port (COM3, /dev/ttyUSB0)
             baudrate: Baud rate (default 115200)
             timeout: Response timeout in seconds
             auto_connect: Connect immediately
-            callback: Callback for async messages
+            callback: Callback for async messages (type, data)
         """
         self.port = port
         self.baudrate = baudrate
@@ -54,7 +54,11 @@ class RobotArmConnection:
         self._running = False
         self._reader_thread = None
         
-        # Debug flag
+        # State tracking
+        self.state = SineloState()
+        self._parser = SineloParser()
+        
+        # Debug
         self._debug = False
         
         if auto_connect:
@@ -68,21 +72,21 @@ class RobotArmConnection:
         """Establish serial connection."""
         try:
             with self._lock:
-                # Open serial port
                 self.serial = serial.Serial(
                     port=self.port,
                     baudrate=self.baudrate,
                     timeout=0.1
                 )
                 
-                # Give the ESP32 time to be ready (DON'T reset it)
+                # Wait for ESP32 to be ready
                 time.sleep(2)
                 
-                # Clear any stale data in buffers
+                # Clear buffers
                 self.serial.reset_input_buffer()
                 self.serial.reset_output_buffer()
                 
                 self.connected = True
+                self.state.connected = True
                 self._running = True
                 
                 # Start reader thread
@@ -92,7 +96,9 @@ class RobotArmConnection:
                 )
                 self._reader_thread.start()
                 
-                Logger.info(f"Connected to {self.port}")
+                if self._debug:
+                    print(f"[Sinelo] Connected to {self.port}")
+                
                 return True
                 
         except Exception as e:
@@ -101,15 +107,18 @@ class RobotArmConnection:
     def disconnect(self):
         """Close serial connection."""
         self._running = False
+        self.connected = False
+        self.state.connected = False
+        
         with self._lock:
             if self.serial and self.serial.is_open:
                 self.serial.close()
-                self.connected = False
-                Logger.info("Disconnected")
+                if self._debug:
+                    print("[Sinelo] Disconnected")
     
-    def send_command(self, command: str, wait_response: bool = True) -> Optional[str]:
+    def send_command(self, command: str, wait_response: bool = False) -> Optional[str]:
         """
-        Send command and optionally wait for response.
+        Send command to ESP32.
         
         Args:
             command: Command string (without newline)
@@ -131,7 +140,7 @@ class RobotArmConnection:
             self.serial.flush()
             
             if self._debug:
-                Logger.debug(f"Sent: {command}")
+                print(f"[Sinelo] Sent: {command}")
         
         if wait_response:
             return self._wait_for_response()
@@ -139,32 +148,25 @@ class RobotArmConnection:
         return None
     
     def _wait_for_response(self, timeout: Optional[float] = None) -> str:
-        """
-        Wait for response with timeout.
-        
-        Reads ONE complete line from the serial port.
-        """
+        """Wait for a response line."""
         timeout = timeout or self.timeout
-        start_time = time.time()
+        start = time.time()
         
-        while time.time() - start_time < timeout:
+        while time.time() - start < timeout:
             try:
                 with self._lock:
                     if self.serial and self.serial.in_waiting > 0:
-                        # Read one line
                         line = self.serial.readline().decode().strip()
                         if line:
                             if self._debug:
-                                Logger.debug(f"Received: {line}")
+                                print(f"[Sinelo] Received: {line}")
                             return line
                 time.sleep(0.005)
             except Exception as e:
                 if self._debug:
-                    Logger.error(f"Read error: {e}")
+                    print(f"[Sinelo] Read error: {e}")
                 continue
         
-        if self._debug:
-            Logger.warning(f"No response within {timeout}s")
         raise TimeoutError(f"No response within {timeout}s")
     
     def _read_loop(self):
@@ -179,27 +181,52 @@ class RobotArmConnection:
                 time.sleep(0.005)
             except Exception as e:
                 if self._debug:
-                    Logger.error(f"Reader error: {e}")
+                    print(f"[Sinelo] Reader error: {e}")
                 time.sleep(0.1)
     
     def _handle_response(self, line: str):
-        """Process incoming messages."""
+        """Process incoming message."""
         if self._debug:
-            Logger.debug(f"Response: {line}")
+            print(f"[Sinelo] Response: {line}")
         
-        # Put in queue for waiting commands
+        # Update state
+        self.state = self._parser.update_state_from_response(self.state, line)
+        
+        # Put in queue
         self._response_queue.put(line)
         
-        # Also handle callbacks
-        if line.startswith('P'):
-            if self.callback:
+        # Callback - check for all event types
+        if self.callback:
+            if line.startswith('P'):
                 self.callback('position', line[1:])
-        elif line.startswith('S'):
-            if self.callback:
-                self.callback('status', line[2:])
-        elif line.startswith('E'):
-            if self.callback:
+            elif line.startswith('S,'):
+                # Status message - check if it's MOVE_COMPLETE
+                if 'MOVE_COMPLETE' in line:
+                    self.callback('move_complete', line)
+                elif 'START' in line:
+                    self.callback('move_started', line)
+                elif 'IDLE' in line:
+                    self.callback('idle', line)
+                elif 'READY' in line:
+                    self.callback('ready', line)
+                else:
+                    self.callback('status', line[2:])
+            elif line.startswith('E'):
                 self.callback('error', line[2:])
+            elif line == 'MOVE_COMPLETE':
+                self.callback('move_complete', line)
+            elif line == 'START':
+                self.callback('move_started', line)
+            else:
+                self.callback('response', line)
+    
+    def get_response(self, timeout: Optional[float] = None) -> str:
+        """Get next response from queue."""
+        timeout = timeout or self.timeout
+        try:
+            return self._response_queue.get(timeout=timeout)
+        except Empty:
+            raise TimeoutError(f"No response within {timeout}s")
     
     def flush(self):
         """Flush all pending data."""
@@ -208,18 +235,11 @@ class RobotArmConnection:
                 self.serial.reset_input_buffer()
                 self.serial.reset_output_buffer()
         
-        # Clear queue
         while not self._response_queue.empty():
             try:
                 self._response_queue.get_nowait()
             except Empty:
                 break
-    
-    def reconnect(self) -> bool:
-        """Attempt to reconnect."""
-        self.disconnect()
-        time.sleep(1)
-        return self.connect()
     
     def is_connected(self) -> bool:
         """Check if connected."""

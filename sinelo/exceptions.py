@@ -1,23 +1,27 @@
 """
-Custom exceptions for robot arm communication
+Sinelo Runtime Exceptions
 """
 
-class RobotArmError(Exception):
-    """Base exception for robot arm errors"""
+class SineloError(Exception):
+    """Base exception for Sinelo runtime"""
     pass
 
-class ConnectionError(RobotArmError):
+class ConnectionError(SineloError):
     """Serial connection errors"""
     pass
 
-class CommandError(RobotArmError):
+class CommandError(SineloError):
     """Command execution errors"""
     pass
 
-class TimeoutError(RobotArmError):
+class TimeoutError(SineloError):
     """Timeout waiting for response"""
     pass
 
-class SafetyError(RobotArmError):
+class SafetyError(SineloError):
     """Safety-related errors (E-stop, overcurrent, etc.)"""
+    pass
+
+class StateError(SineloError):
+    """Invalid state errors"""
     pass

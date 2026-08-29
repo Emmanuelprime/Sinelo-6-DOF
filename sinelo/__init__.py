@@ -1,22 +1,37 @@
 """
-Robot Arm Communication Module
-Author: Emmanuel Prime <emmanuelprime2@gmail.com>
+Sinelo Runtime - Complete control system for Sinelo 6-DOF Robot Arm
 
-A modular Python package for controlling the 6-DOF robot arm
-via serial communication.
+Author: Emmanuel Prime <emmanuelprime2@gmail.com>
+Version: 1.0.0
 """
 
-from .connection import RobotArmConnection
-from .commands import RobotArmCommands
-from .state import RobotArmState
-from .exceptions import RobotArmError, ConnectionError, CommandError
+from .runtime import SineloRuntime
+from .state import SineloState, ArmState, EstopState
+from .exceptions import (
+    SineloError, 
+    ConnectionError, 
+    CommandError,
+    TimeoutError, 
+    SafetyError, 
+    StateError
+)
+from .commands import SineloCommands
+from .events import SineloEvents
+from .parser import SineloParser
 
-__version__ = "2.0.0"
+__version__ = "1.0.0"
 __all__ = [
-    "RobotArmConnection",
-    "RobotArmCommands", 
-    "RobotArmState",
-    "RobotArmError",
-    "ConnectionError",
-    "CommandError"
+    'SineloRuntime',
+    'SineloState',
+    'ArmState',
+    'EstopState',
+    'SineloCommands',
+    'SineloEvents',
+    'SineloParser',
+    'SineloError',
+    'ConnectionError',
+    'CommandError',
+    'TimeoutError',
+    'SafetyError',
+    'StateError'
 ]

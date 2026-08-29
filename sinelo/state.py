@@ -1,143 +1,94 @@
 """
-State management for robot arm
+Sinelo State Management
 """
 
-from enum import Enum
-from typing import Dict, Optional, List
-from .connection import RobotArmConnection
-from .commands import RobotArmCommands
+from dataclasses import dataclass, field
+from typing import List, Dict, Optional
+from enum import IntEnum
 import time
 
 
-class ArmState(Enum):
-    """Robot arm states"""
-    INIT = "INIT"
-    IDLE = "IDLE"
-    MOVING_SINGLE = "MOVING_SINGLE"
-    MOVING_INTERPOLATED = "MOVING_INTERPOLATED"
-    MOVING_S_CURVE = "MOVING_S_CURVE"
-    HOMING = "HOMING"
-    ESTOP = "ESTOP"
-    ERROR = "ERROR"
-    CALIBRATION = "CALIBRATION"
-    RECOVERY = "RECOVERY"
+class ArmState(IntEnum):
+    """Sinelo arm states (matches ESP32 firmware)"""
+    INIT = 0
+    IDLE = 1
+    MOVING_SINGLE = 2
+    MOVING_INTERPOLATED = 3
+    MOVING_S_CURVE = 4
+    HOMING = 5
+    ESTOP = 6
+    ERROR = 7
+    CALIBRATION = 8
+    RECOVERY = 9
 
 
-class EstopState(Enum):
+class EstopState(IntEnum):
     """Emergency stop states"""
-    IDLE = "IDLE"
-    TRIGGERED = "TRIGGERED"
-    HOLDING = "HOLDING"
-    RECOVERY = "RECOVERY"
+    IDLE = 0
+    TRIGGERED = 1
+    HOLDING = 2
+    RECOVERY = 3
 
 
-class RobotArmState:
-    """
-    Tracks and manages robot arm state.
-    """
+@dataclass
+class SineloState:
+    """Complete state snapshot of Sinelo arm"""
     
-    def __init__(self, connection: RobotArmConnection):
-        """
-        Initialize state manager.
-        
-        Args:
-            connection: RobotArmConnection instance
-        """
-        self.conn = connection
-        self.commands = RobotArmCommands(connection)
-        
-        self.arm_state = ArmState.IDLE
-        self.estop_state = EstopState.IDLE
-        self.positions = [0] * 6
-        self.targets = [0] * 6
-        self.speed = 30
-        self.is_moving = False
-        self.is_estopped = False
-        self.errors = []
-        
-        # Setup callback for async updates
-        connection.callback = self._handle_async_message
+    # Joint positions (6 DOF)
+    positions: List[int] = field(default_factory=lambda: [0, 0, 0, 0, 0, 0])
     
-    def _handle_async_message(self, msg_type: str, data: str):
-        """Handle asynchronous messages from firmware."""
-        if msg_type == 'status':
-            self._update_state(data)
-        elif msg_type == 'position':
-            self._update_positions(data)
-        elif msg_type == 'error':
-            self._handle_error(data)
+    # Arm state
+    arm_state: ArmState = ArmState.IDLE
+    estop_state: EstopState = EstopState.IDLE
     
-    def _update_state(self, data: str):
-        """Update state from status message."""
-        parts = data.split(',')
-        if len(parts) >= 2:
-            # State is second field (after event)
-            state_name = parts[1].strip()
-            try:
-                self.arm_state = ArmState(state_name)
-            except ValueError:
-                pass
-            
-            # Update positions if available
-            if len(parts) >= 8:
-                self.positions = [int(p) for p in parts[2:8]]
+    # Movement status
+    is_moving: bool = False
+    is_estopped: bool = False
+    is_error: bool = False
     
-    def _update_positions(self, data: str):
-        """Update positions from position message."""
-        positions = data.split(',')
-        if len(positions) == 6:
-            self.positions = [int(p) for p in positions]
+    # Connection status
+    connected: bool = False
+    uptime: float = 0.0
     
-    def _handle_error(self, data: str):
-        """Handle error messages."""
-        self.errors.append({
-            'timestamp': time.time(),
-            'message': data
-        })
-        
-        if 'ESTOP' in data or 'EMERGENCY' in data:
-            self.is_estopped = True
-            self.arm_state = ArmState.ESTOP
+    # Safety data
+    current_draw: float = 0.0
+    temperature: float = 0.0
     
-    def update(self) -> bool:
-        """Update state from firmware."""
-        try:
-            status = self.commands.get_status()
-            if 'state' in status:
-                try:
-                    self.arm_state = ArmState(status['state'])
-                except ValueError:
-                    pass
-            if 'positions' in status:
-                self.positions = status['positions']
-            return True
-        except:
-            return False
+    # Command queue
+    queue_size: int = 0
     
-    def is_ready(self) -> bool:
-        """Check if arm is ready to accept commands."""
-        return self.arm_state == ArmState.IDLE and not self.is_estopped
+    # Timestamp
+    timestamp: float = 0.0
     
-    def is_safe(self) -> bool:
-        """Check if system is in safe state."""
-        return (
-            self.arm_state not in [ArmState.ESTOP, ArmState.ERROR] and
-            not self.is_estopped
-        )
-    
-    def get_state_info(self) -> Dict:
-        """Get comprehensive state information."""
+    def to_dict(self) -> Dict:
+        """Convert to dictionary."""
         return {
-            'arm_state': self.arm_state.value,
-            'estop_state': self.estop_state.value,
             'positions': self.positions,
-            'targets': self.targets,
-            'speed': self.speed,
+            'arm_state': self.arm_state.name,
+            'arm_state_value': self.arm_state.value,
+            'estop_state': self.estop_state.name,
             'is_moving': self.is_moving,
             'is_estopped': self.is_estopped,
-            'errors': self.errors[-5:]  # Last 5 errors
+            'is_error': self.is_error,
+            'connected': self.connected,
+            'uptime': self.uptime,
+            'current_draw': self.current_draw,
+            'temperature': self.temperature,
+            'queue_size': self.queue_size,
+            'timestamp': self.timestamp
         }
     
-    def clear_errors(self):
-        """Clear error history."""
-        self.errors = []
+    def get_joint(self, joint: str) -> int:
+        """Get specific joint position."""
+        joint_map = {
+            'base': 0, 'shoulder': 1, 'elbow': 2,
+            'wrist': 3, 'twist': 4, 'gripper': 5
+        }
+        if joint in joint_map:
+            return self.positions[joint_map[joint]]
+        raise ValueError(f"Invalid joint: {joint}")
+    
+    def __str__(self) -> str:
+        return (f"SineloState(positions={self.positions}, "
+                f"arm_state={self.arm_state.name}, "
+                f"is_moving={self.is_moving})")
